@@ -1,0 +1,275 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 300));
+    }
+
+    // Validation Blueprint: SecurityConfig
+    function isValidSecurityConfig(data, userId) {
+      return data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.isLocked is bool &&
+        data.autoScanAttachments is bool &&
+        data.phishingShield is bool &&
+        data.linkInspector is bool &&
+        data.blockDangerousExtensions is bool &&
+        data.autoQuarantineLabel is bool &&
+        data.doubleConfirmDelete is bool &&
+        data.gmailPermissionGranted is bool &&
+        (!('autoVaultEnabled' in data) || data.autoVaultEnabled is bool) &&
+        (!('autoTrashEnabled' in data) || data.autoTrashEnabled is bool) &&
+        (!('strictIdentityCheck' in data) || data.strictIdentityCheck is bool) &&
+        isBoundedString(data.lockedAt, 64) &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ThreatRecord
+    function isValidThreatRecord(data, userId) {
+      return data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.gmailMessageId) &&
+        isBoundedString(data.subject, 300) &&
+        isBoundedString(data.sender, 240) &&
+        isBoundedString(data.receivedAt, 64) &&
+        data.riskScore is number && data.riskScore >= 0 && data.riskScore <= 100 &&
+        data.severity in ['safe', 'suspicious', 'malicious'] &&
+        data.action in ['flagged', 'quarantined', 'trashed', 'restored'] &&
+        isBoundedString(data.summary, 1200) &&
+        isValidStringArray(data.reasons, 12) &&
+        isValidStringArray(data.attachmentNames, 15) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: DocumentAnalysis
+    function isValidDocumentAnalysis(data, userId) {
+      return data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.fileName, 260) &&
+        isBoundedString(data.mimeType, 160) &&
+        data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 10737418240 &&
+        data.riskScore is number && data.riskScore >= 0 && data.riskScore <= 100 &&
+        data.riskLevel in ['safe', 'suspicious', 'malicious'] &&
+        isBoundedString(data.summary, 2000) &&
+        isBoundedString(data.verdict, 500) &&
+        isValidStringArray(data.findings, 15) &&
+        data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: ScanLog (immutable audit trail)
+    function isValidScanLog(data, userId) {
+      return data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.eventType in [
+          'login',
+          'permission_verified',
+          'scan_completed',
+          'deep_analysis',
+          'quarantined',
+          'trashed',
+          'restored',
+          'lock_enabled',
+          'lock_disabled',
+          'doc_analyzed',
+          'vault_sealed',
+          'identity_verified'
+        ] &&
+        isBoundedString(data.title, 180) &&
+        isBoundedString(data.details, 800) &&
+        data.severity in ['info', 'warning', 'critical', 'success'] &&
+        data.scannedCount is number && data.scannedCount >= 0 && data.scannedCount <= 5000 &&
+        data.threatCount is number && data.threatCount >= 0 && data.threatCount <= 5000 &&
+        data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: Immutable VirusVault Record (write-once, undeletable)
+    function isValidVirusVaultRecord(data, userId) {
+      return data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.gmailMessageId) &&
+        isBoundedString(data.subject, 300) &&
+        isBoundedString(data.sender, 240) &&
+        isBoundedString(data.receivedAt, 64) &&
+        data.riskScore is number && data.riskScore >= 0 && data.riskScore <= 100 &&
+        data.severity in ['safe', 'suspicious', 'malicious'] &&
+        data.source in ['spam', 'malware', 'phishing', 'manual'] &&
+        isBoundedString(data.summary, 1200) &&
+        isValidStringArray(data.reasons, 12) &&
+        isValidStringArray(data.attachmentNames, 15) &&
+        isBoundedString(data.sealedAt, 64) &&
+        data.createdAt is timestamp;
+    }
+
+    // User-scoped Security Config
+    match /users/{userId}/securityConfig/{configId} {
+      allow get: if isOwner(userId) && isValidId(configId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(configId) &&
+        incoming().keys().hasAll([
+          'ownerId', 'isLocked', 'autoScanAttachments', 'phishingShield',
+          'linkInspector', 'blockDangerousExtensions', 'autoQuarantineLabel',
+          'doubleConfirmDelete', 'gmailPermissionGranted', 'lockedAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerId', 'isLocked', 'autoScanAttachments', 'phishingShield',
+          'linkInspector', 'blockDangerousExtensions', 'autoQuarantineLabel',
+          'doubleConfirmDelete', 'gmailPermissionGranted',
+          'autoVaultEnabled', 'autoTrashEnabled', 'strictIdentityCheck',
+          'lockedAt', 'updatedAt'
+        ]) &&
+        isValidSecurityConfig(incoming(), userId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(configId) &&
+        isValidSecurityConfig(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'isLocked', 'autoScanAttachments', 'phishingShield', 'linkInspector',
+          'blockDangerousExtensions', 'autoQuarantineLabel', 'doubleConfirmDelete',
+          'gmailPermissionGranted', 'autoVaultEnabled', 'autoTrashEnabled',
+          'strictIdentityCheck', 'lockedAt', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(configId);
+    }
+
+    // User-scoped Threat Records
+    match /users/{userId}/threats/{threatId} {
+      allow get: if isOwner(userId) && isValidId(threatId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(threatId) &&
+        incoming().keys().hasAll([
+          'ownerId', 'gmailMessageId', 'subject', 'sender', 'receivedAt',
+          'riskScore', 'severity', 'action', 'summary', 'reasons',
+          'attachmentNames', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerId', 'gmailMessageId', 'subject', 'sender', 'receivedAt',
+          'riskScore', 'severity', 'action', 'summary', 'reasons',
+          'attachmentNames', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidThreatRecord(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(threatId) &&
+        isValidThreatRecord(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().gmailMessageId == existing().gmailMessageId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['action', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'action', 'riskScore', 'severity', 'summary', 'reasons', 'updatedAt'
+          ]))
+        );
+      allow delete: if isOwner(userId) && isValidId(threatId);
+    }
+
+    // User-scoped Document Analyses
+    match /users/{userId}/documentAnalyses/{analysisId} {
+      allow get: if isOwner(userId) && isValidId(analysisId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(analysisId) &&
+        incoming().keys().hasAll([
+          'ownerId', 'fileName', 'mimeType', 'fileSizeBytes',
+          'riskScore', 'riskLevel', 'summary', 'verdict', 'findings', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerId', 'fileName', 'mimeType', 'fileSizeBytes',
+          'riskScore', 'riskLevel', 'summary', 'verdict', 'findings', 'createdAt'
+        ]) &&
+        isValidDocumentAnalysis(incoming(), userId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(analysisId);
+    }
+
+    // User-scoped Immutable Scan Audit Logs
+    match /users/{userId}/scanLogs/{logId} {
+      allow get: if isOwner(userId) && isValidId(logId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(logId) &&
+        incoming().keys().hasAll([
+          'ownerId', 'eventType', 'title', 'details',
+          'severity', 'scannedCount', 'threatCount', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerId', 'eventType', 'title', 'details',
+          'severity', 'scannedCount', 'threatCount', 'createdAt'
+        ]) &&
+        isValidScanLog(incoming(), userId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(logId);
+    }
+
+    // User-scoped Immutable Virus Vault (cannot be updated or deleted once sealed)
+    match /users/{userId}/virusVault/{vaultId} {
+      allow get: if isOwner(userId) && isValidId(vaultId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(vaultId) &&
+        incoming().keys().hasAll([
+          'ownerId', 'gmailMessageId', 'subject', 'sender', 'receivedAt',
+          'riskScore', 'severity', 'source', 'summary', 'reasons',
+          'attachmentNames', 'sealedAt', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerId', 'gmailMessageId', 'subject', 'sender', 'receivedAt',
+          'riskScore', 'severity', 'source', 'summary', 'reasons',
+          'attachmentNames', 'sealedAt', 'createdAt'
+        ]) &&
+        isValidVirusVaultRecord(incoming(), userId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

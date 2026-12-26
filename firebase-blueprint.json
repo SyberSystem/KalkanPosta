@@ -1,0 +1,337 @@
+{
+  "entities": {
+    "SecurityConfig": {
+      "title": "SecurityConfig",
+      "description": "User-owned Gmail antivirus lock policy and shield configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "isLocked": {
+          "type": "boolean",
+          "description": "Whether all security systems are locked active."
+        },
+        "autoScanAttachments": {
+          "type": "boolean",
+          "description": "Automatically inspect email attachments during scans."
+        },
+        "phishingShield": {
+          "type": "boolean",
+          "description": "Detect Turkish and English phishing and urgency language."
+        },
+        "linkInspector": {
+          "type": "boolean",
+          "description": "Inspect links for raw IP, punycode, and suspicious shorteners."
+        },
+        "blockDangerousExtensions": {
+          "type": "boolean",
+          "description": "Flag executable, script, macro, and double-extension files."
+        },
+        "autoQuarantineLabel": {
+          "type": "boolean",
+          "description": "Offer immediate quarantine labeling for malicious findings."
+        },
+        "doubleConfirmDelete": {
+          "type": "boolean",
+          "description": "Require explicit user confirmation before moving threats to trash."
+        },
+        "gmailPermissionGranted": {
+          "type": "boolean",
+          "description": "Tracks whether Gmail access permission was verified."
+        },
+        "autoVaultEnabled": {
+          "type": "boolean",
+          "description": "User-consented automatic sealing of spam and malicious emails into immutable Virus Vault."
+        },
+        "autoTrashEnabled": {
+          "type": "boolean",
+          "description": "User-consented automatic trashing of critical malicious emails during scans."
+        },
+        "strictIdentityCheck": {
+          "type": "boolean",
+          "description": "Require fresh Firebase re-authentication before sensitive security actions."
+        },
+        "lockedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp when full lock was last armed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "isLocked",
+        "autoScanAttachments",
+        "phishingShield",
+        "linkInspector",
+        "blockDangerousExtensions",
+        "autoQuarantineLabel",
+        "doubleConfirmDelete",
+        "gmailPermissionGranted",
+        "lockedAt",
+        "updatedAt"
+      ]
+    },
+    "ThreatRecord": {
+      "title": "ThreatRecord",
+      "description": "Detected suspicious or malicious Gmail message record and quarantine state.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gmailMessageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "sender": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "receivedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "riskScore": {
+          "type": "number"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["safe", "suspicious", "malicious"]
+        },
+        "action": {
+          "type": "string",
+          "enum": ["flagged", "quarantined", "trashed", "restored"]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "reasons": {
+          "type": "array"
+        },
+        "attachmentNames": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "gmailMessageId",
+        "subject",
+        "sender",
+        "receivedAt",
+        "riskScore",
+        "severity",
+        "action",
+        "summary",
+        "reasons",
+        "attachmentNames",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DocumentAnalysis": {
+      "title": "DocumentAnalysis",
+      "description": "Metadata and security verdict for any analyzed file (including .exe, scripts, archives, PDF, DOCX, XLSX, PPTX up to 10 GB).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 260
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "fileSizeBytes": {
+          "type": "number"
+        },
+        "riskScore": {
+          "type": "number"
+        },
+        "riskLevel": {
+          "type": "string",
+          "enum": ["safe", "suspicious", "malicious"]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "verdict": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "findings": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "riskScore",
+        "riskLevel",
+        "summary",
+        "verdict",
+        "findings",
+        "createdAt"
+      ]
+    },
+    "ScanLog": {
+      "title": "ScanLog",
+      "description": "Immutable security event audit log entry owned by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "login",
+            "permission_verified",
+            "scan_completed",
+            "deep_analysis",
+            "quarantined",
+            "trashed",
+            "restored",
+            "lock_enabled",
+            "lock_disabled",
+            "doc_analyzed",
+            "vault_sealed",
+            "identity_verified"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "warning", "critical", "success"]
+        },
+        "scannedCount": {
+          "type": "number"
+        },
+        "threatCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "eventType",
+        "title",
+        "details",
+        "severity",
+        "scannedCount",
+        "threatCount",
+        "createdAt"
+      ]
+    },
+    "VirusVaultRecord": {
+      "title": "VirusVaultRecord",
+      "description": "Write-once immutable Virus Vault record for sealed spam and critical threats.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "gmailMessageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subject": { "type": "string", "maxLength": 300 },
+        "sender": { "type": "string", "maxLength": 240 },
+        "receivedAt": { "type": "string", "maxLength": 64 },
+        "riskScore": { "type": "number" },
+        "severity": { "type": "string", "enum": ["safe", "suspicious", "malicious"] },
+        "source": { "type": "string", "enum": ["spam", "malware", "phishing", "manual"] },
+        "summary": { "type": "string", "maxLength": 1200 },
+        "reasons": { "type": "array" },
+        "attachmentNames": { "type": "array" },
+        "sealedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "gmailMessageId",
+        "subject",
+        "sender",
+        "receivedAt",
+        "riskScore",
+        "severity",
+        "source",
+        "summary",
+        "reasons",
+        "attachmentNames",
+        "sealedAt",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/securityConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SecurityConfig" },
+      "description": "Stores each user's Gmail antivirus security lock policy."
+    },
+    "/users/{userId}/threats/{threatId}": {
+      "schema": { "$ref": "#/entities/ThreatRecord" },
+      "description": "Stores flagged, quarantined, trashed, and restored Gmail threat records."
+    },
+    "/users/{userId}/documentAnalyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/DocumentAnalysis" },
+      "description": "Stores Gemini document security analysis summaries (no raw file blobs)."
+    },
+    "/users/{userId}/scanLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ScanLog" },
+      "description": "Stores immutable security activity and scan audit logs."
+    },
+    "/users/{userId}/virusVault/{vaultId}": {
+      "schema": { "$ref": "#/entities/VirusVaultRecord" },
+      "description": "Write-once immutable Virus Vault for sealed spam and critical threats (updates and deletes forbidden)."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "KalkanPosta",
+  "description": "Firebase girişli, gerçek Gmail tarama, Gemini destekli belge güvenliği analizi, karantina ve güvenlik kilidi platformu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
