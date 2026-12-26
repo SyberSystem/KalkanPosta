@@ -255,7 +255,7 @@ export function GmailScannerView({
             disabled={isReauthorizing}
             className="px-4 py-2 text-xs font-semibold text-white bg-red-700 rounded-lg hover:bg-red-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
-            {isReauthorizing ? 'Bağlanıyor...' : 'İzni Yeniden Onayla'}
+            {isReauthorizing ? 'Bağlanıyor...' : 'Oturumu Tazele'}
           </button>
         </div>
       )}
