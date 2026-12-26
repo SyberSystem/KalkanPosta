@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Archive,
+  BrainCircuit,
   CheckCircle2,
   FileSearch,
   KeyRound,
@@ -68,12 +69,24 @@ import type {
   WorkspacePermissionState,
 } from './types';
 import { checkSendersAgainstContacts } from './utils/antiCheatShield';
+import {
+  clearThreatMemory,
+  createEmptyThreatMemory,
+  evaluateMemoryMatch,
+  getThreatMemoryStats,
+  loadThreatMemory,
+  recordRiskyIndicator,
+  recordTrustedContacts,
+  saveThreatMemory,
+  type ThreatMemoryStore,
+} from './utils/threatMemory';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { ConfirmDialog, type ConfirmDialogProps } from './components/ConfirmDialog';
 import { OverviewView } from './components/OverviewView';
 import { GmailScannerView } from './components/GmailScannerView';
 import { WorkspaceShieldView, type UnifiedShieldTab } from './components/WorkspaceShieldView';
+import { AiCouncilView } from './components/AiCouncilView';
 import { DocumentAnalyzerView } from './components/DocumentAnalyzerView';
 import { QuarantineView } from './components/QuarantineView';
 import { LockdownView } from './components/LockdownView';
@@ -84,6 +97,7 @@ import { IdentityVerifyModal } from './components/IdentityVerifyModal';
 const NAV_ITEMS: { id: NavSection; label: string; Icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Genel Bakış', Icon: LayoutDashboard },
   { id: 'workspace', label: 'Çoklu Kalkan', Icon: Layers },
+  { id: 'council', label: 'AI Konseyi', Icon: BrainCircuit },
   { id: 'documents', label: 'Dosya Analizi', Icon: FileSearch },
   { id: 'quarantine', label: 'Karantina', Icon: Archive },
   { id: 'vault', label: 'Virüs Kasası', Icon: ShieldBan },
@@ -95,6 +109,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'Genel Bakış',
   scanner: 'Çoklu Kalkan',
   workspace: 'Çoklu Kalkan',
+  council: 'AI Güvenlik Konseyi',
   documents: 'Dosya Analizi',
   quarantine: 'Karantina ve Silinenler',
   vault: 'Virüs Kasası',
@@ -174,6 +189,9 @@ function KalkanPostaApp() {
     actionDescription: string;
     onConfirmed: () => Promise<void> | void;
   } | null>(null);
+
+  const [threatMemory, setThreatMemory] = useState<ThreatMemoryStore>(() => createEmptyThreatMemory());
+  const memoryStats = useMemo(() => getThreatMemoryStats(threatMemory), [threatMemory]);
 
   const impersonationAlerts = useMemo(
     () => checkSendersAgainstContacts(messages, contacts),
@@ -292,9 +310,8 @@ function KalkanPostaApp() {
   const handleUnauthorized = useCallback(() => {
     clearAccessToken();
     setToken(null);
-    setHasGmailModifyScope(false);
     setScanError(
-      'Gmail erişim anahtarı aktif değil veya süresi doldu. Devam etmek için "İzni Yeniden Onayla" düğmesine tıklayın.'
+      'İzinleriniz hafızada kayıtlı. Google güvenlik gereği her 1 saatte bir oturum anahtarını yeniler; canlı tarama için "Oturumu Tazele" düğmesine basın.'
     );
   }, []);
 
@@ -317,13 +334,34 @@ function KalkanPostaApp() {
     };
   }, []);
 
-  // Auth listener
+  // Auth listener — restores short-lived session token + remembered scope flags + permanent threat memory
   useEffect(() => {
     const unsubscribe = initAuth(
-      (signedInUser, accessToken, hasScope) => {
+      (signedInUser, accessToken, hasScope, perm) => {
         setUser(signedInUser);
         setToken(accessToken);
         setHasGmailModifyScope(hasScope);
+        if (perm) {
+          setWorkspacePerms(perm);
+        }
+        const loadedMem = loadThreatMemory(signedInUser.uid);
+        setThreatMemory(loadedMem);
+        if (loadedMem.snapshot.gmailMessages.length > 0) {
+          setMessages((prev) => (prev.length > 0 ? prev : loadedMem.snapshot.gmailMessages));
+          setLastScannedAt((prev) => prev || loadedMem.snapshot.gmailScannedAt);
+        }
+        if (loadedMem.snapshot.driveFiles.length > 0) {
+          setDriveFiles((prev) => (prev.length > 0 ? prev : loadedMem.snapshot.driveFiles));
+        }
+        if (loadedMem.snapshot.calendarEvents.length > 0) {
+          setCalendarEvents((prev) => (prev.length > 0 ? prev : loadedMem.snapshot.calendarEvents));
+        }
+        if (loadedMem.snapshot.contacts.length > 0) {
+          setContacts((prev) => (prev.length > 0 ? prev : loadedMem.snapshot.contacts));
+        }
+        if (loadedMem.snapshot.workspaceScannedAt) {
+          setWorkspaceLastScannedAt((prev) => prev || loadedMem.snapshot.workspaceScannedAt);
+        }
         setNeedsAuth(false);
         setIsCheckingAuth(false);
         if (signedInUser.emailVerified) {
@@ -454,19 +492,26 @@ function KalkanPostaApp() {
     setScanError(null);
     setWorkspaceError(null);
     try {
-      const missingAnyAppScope =
-        !workspacePerms.hasDriveReadonly ||
-        !workspacePerms.hasCalendarReadonly ||
-        !workspacePerms.hasContactsReadonly;
-      const needsConsentPrompt =
-        forceAllScopes || (!hasGmailModifyScope && !config.gmailPermissionGranted) || missingAnyAppScope;
+      // Only force consent dialog when explicitly requested AND user has not granted permissions before.
+      // Otherwise silently reuse Google's remembered authorization without repeating consent checkboxes.
+      const alreadyGrantedOnce =
+        config.gmailPermissionGranted ||
+        workspacePerms.hasGmailModify ||
+        workspacePerms.hasDriveReadonly ||
+        workspacePerms.hasCalendarReadonly ||
+        workspacePerms.hasContactsReadonly;
+      const needsConsentPrompt = forceAllScopes && !alreadyGrantedOnce;
       const result = await reauthorizeGmail({ forceConsent: needsConsentPrompt });
       setUser(result.user);
       setToken(result.accessToken);
       setHasGmailModifyScope(result.permission.hasGmailModify);
       setWorkspacePerms(result.permission);
       if (result.permission.hasGmailModify) {
-        showToast('Google uygulama izinleri doğrulandı!');
+        if (result.reusedExisting) {
+          showToast('İzinleriniz zaten hafızada aktif — yeniden onay gerekmedi.');
+          return;
+        }
+        showToast('Google uygulama izinleri doğrulandı ve hafızaya kaydedildi!');
         if (result.user.emailVerified) {
           if (!config.gmailPermissionGranted) {
             const updated = { ...config, gmailPermissionGranted: true };
@@ -518,6 +563,10 @@ function KalkanPostaApp() {
       let riskyTotal = 0;
       let scannedTotal = 0;
 
+      let nextDriveSnapshot: DriveFileScanItem[] = [];
+      let nextEventsSnapshot: CalendarEventScanItem[] = [];
+      let nextContactsSnapshot: TrustedContactItem[] = [];
+
       if (driveRes) {
         const dJson = (await driveRes.json()) as {
           files?: DriveFileScanItem[];
@@ -525,8 +574,9 @@ function KalkanPostaApp() {
           error?: string;
         };
         if (driveRes.ok) {
-          setDriveFiles(dJson.files || []);
-          scannedTotal += (dJson.files || []).length;
+          nextDriveSnapshot = dJson.files || [];
+          setDriveFiles(nextDriveSnapshot);
+          scannedTotal += nextDriveSnapshot.length;
           riskyTotal += dJson.riskyCount || 0;
         } else {
           errors.push(dJson.error || 'Drive taranamadı.');
@@ -540,8 +590,9 @@ function KalkanPostaApp() {
           error?: string;
         };
         if (calRes.ok) {
-          setCalendarEvents(cJson.events || []);
-          scannedTotal += (cJson.events || []).length;
+          nextEventsSnapshot = cJson.events || [];
+          setCalendarEvents(nextEventsSnapshot);
+          scannedTotal += nextEventsSnapshot.length;
           riskyTotal += cJson.riskyCount || 0;
         } else {
           errors.push(cJson.error || 'Takvim taranamadı.');
@@ -554,13 +605,47 @@ function KalkanPostaApp() {
           error?: string;
         };
         if (contactsRes.ok) {
-          setContacts(pJson.contacts || []);
+          nextContactsSnapshot = pJson.contacts || [];
+          setContacts(nextContactsSnapshot);
         } else {
           errors.push(pJson.error || 'Kişiler okunamadı.');
         }
       }
 
-      setWorkspaceLastScannedAt(new Date().toISOString());
+      const scannedNow = new Date().toISOString();
+      setWorkspaceLastScannedAt(scannedNow);
+
+      // Persist Workspace scan results & trusted contacts into permanent defense memory
+      setThreatMemory((prev) => {
+        let next = prev;
+        if (nextContactsSnapshot.length > 0) {
+          next = recordTrustedContacts(next, nextContactsSnapshot);
+        }
+        for (const ev of nextEventsSnapshot) {
+          if (ev.severity !== 'safe') {
+            next = recordRiskyIndicator(next, {
+              sender: ev.organizerEmail,
+              text: `${ev.summary} ${ev.location || ''}`,
+              severity: ev.severity,
+              riskScore: ev.riskScore,
+              source: 'Takvim',
+              reason: ev.reasons[0],
+            });
+          }
+        }
+        next = {
+          ...next,
+          snapshot: {
+            ...next.snapshot,
+            driveFiles: nextDriveSnapshot.length > 0 ? nextDriveSnapshot : next.snapshot.driveFiles,
+            calendarEvents:
+              nextEventsSnapshot.length > 0 ? nextEventsSnapshot : next.snapshot.calendarEvents,
+            workspaceScannedAt: scannedNow,
+          },
+        };
+        saveThreatMemory(user.uid, next);
+        return next;
+      });
 
       if (errors.length > 0) {
         setWorkspaceError(errors[0]);
@@ -717,9 +802,62 @@ function KalkanPostaApp() {
           throw new Error(data.error || 'Gmail taraması tamamlanamadı.');
         }
 
-        const scanned = data.messages || [];
+        const scannedRaw = data.messages || [];
+        const scannedAtNow = data.scannedAt || new Date().toISOString();
+
+        // Cross-reference every scanned message against permanent threat memory
+        const scanned = scannedRaw.map((m) => {
+          const match = evaluateMemoryMatch(threatMemory, m.sender, `${m.subject} ${m.snippet}`);
+          if (!match.matched || match.trustStatus === 'trusted' || match.scoreBoost <= 0) {
+            return m;
+          }
+          const boostedScore = Math.min(100, m.assessment.riskScore + match.scoreBoost);
+          const boostedSeverity =
+            match.trustStatus === 'blocked' || boostedScore >= 60
+              ? ('malicious' as const)
+              : boostedScore >= 28
+                ? ('suspicious' as const)
+                : m.assessment.severity;
+          return {
+            ...m,
+            assessment: {
+              ...m.assessment,
+              riskScore: boostedScore,
+              severity: boostedSeverity,
+              reasons: Array.from(new Set([...match.reasons, ...m.assessment.reasons])).slice(0, 12),
+            },
+          };
+        });
+
         setMessages(scanned);
-        setLastScannedAt(data.scannedAt || new Date().toISOString());
+        setLastScannedAt(scannedAtNow);
+
+        // Save Gmail snapshot + newly caught risky indicators into permanent memory
+        setThreatMemory((prev) => {
+          let next = prev;
+          for (const msg of scanned) {
+            if (msg.assessment.severity !== 'safe') {
+              next = recordRiskyIndicator(next, {
+                sender: msg.sender,
+                text: `${msg.subject} ${msg.snippet}`,
+                severity: msg.assessment.severity,
+                riskScore: msg.assessment.riskScore,
+                source: 'Gmail',
+                reason: msg.assessment.reasons[0],
+              });
+            }
+          }
+          next = {
+            ...next,
+            snapshot: {
+              ...next.snapshot,
+              gmailMessages: scanned,
+              gmailScannedAt: scannedAtNow,
+            },
+          };
+          saveThreatMemory(user.uid, next);
+          return next;
+        });
 
         const risky = scanned.filter((m) => m.assessment.severity !== 'safe');
 
@@ -1560,7 +1698,11 @@ function KalkanPostaApp() {
                   scanScope={scanScope}
                   analyzingMessageId={analyzingMessageId}
                   busyActionId={busyActionId}
-                  hasGmailPermission={Boolean(token) && hasGmailModifyScope}
+                  hasGmailPermission={
+                    (Boolean(token) && hasGmailModifyScope) ||
+                    config.gmailPermissionGranted ||
+                    workspacePerms.hasGmailModify
+                  }
                   isReauthorizing={isReauthorizing}
                   onReauthorizeGmail={() => handleReauthorizeGmail(false)}
                   onScopeChange={(scope) => {
@@ -1582,7 +1724,27 @@ function KalkanPostaApp() {
               lastScannedAt={workspaceLastScannedAt}
               isReauthorizing={isReauthorizing}
               onScanAllApps={handleScanAllWorkspaceApps}
-              onReauthorizeAllApps={() => handleReauthorizeGmail(true)}
+              onReauthorizeAllApps={() => handleReauthorizeGmail(false)}
+            />
+          )}
+
+          {activeSection === 'council' && (
+            <AiCouncilView
+              onVerdictRecorded={(v) => {
+                if (!user) return;
+                setThreatMemory((prev) => {
+                  const next = recordRiskyIndicator(prev, {
+                    sender: v.sender,
+                    text: v.content,
+                    severity: v.severity,
+                    riskScore: v.riskScore,
+                    source: `AI Konseyi (${v.sourceType})`,
+                    reason: v.reason,
+                  });
+                  saveThreatMemory(user.uid, next);
+                  return next;
+                });
+              }}
             />
           )}
 
@@ -1608,7 +1770,11 @@ function KalkanPostaApp() {
               records={vaultRecords}
               config={config}
               isScanningSpam={isScanningSpam}
-              hasGmailPermission={Boolean(token) && hasGmailModifyScope}
+              hasGmailPermission={
+                (Boolean(token) && hasGmailModifyScope) ||
+                config.gmailPermissionGranted ||
+                workspacePerms.hasGmailModify
+              }
               savingConsent={savingConfig}
               onScanAndSealSpam={handleScanAndSealSpam}
               onToggleAutoVault={handleToggleAutoVault}
@@ -1639,7 +1805,7 @@ function KalkanPostaApp() {
               analyzerReady={analyzerReady}
               logs={logs}
               lastReverifiedAt={lastReverifiedAt}
-              onRefreshPermissions={() => handleReauthorizeGmail(true)}
+              onRefreshPermissions={() => handleReauthorizeGmail(false)}
               onVerifyIdentity={() =>
                 setIdentityModal({
                   actionTitle: 'Manuel Kimlik Doğrulama',
@@ -1651,6 +1817,12 @@ function KalkanPostaApp() {
                 })
               }
               isRefreshing={isReauthorizing}
+              memoryStats={memoryStats}
+              onClearMemory={() => {
+                const fresh = clearThreatMemory(user.uid);
+                setThreatMemory(fresh);
+                showToast('Kalıcı tehdit hafızası sıfırlandı.');
+              }}
             />
           )}
         </main>
